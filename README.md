@@ -34,6 +34,10 @@ scrape_configs:
 
 The process still serves `/metrics` when the dish is powered off or unreachable. Those scrapes set `starlink_dish_up` to 0 and publish `starlink_dish_state` 5 with `starlink_dish_state_name{state="OFF"}` 1. Each dish call is limited to 3 seconds, so a down dish does not hold the scrape until Prometheus times it out. The schema is loaded on the next successful scrape if startup could not reach the dish.
 
+`-history-window` (default 15) is how many of the newest one-second history samples the `*_window_*` metrics summarise. Set it to the Prometheus scrape interval in seconds.
+
+`/obstruction.png` renders the dish's obstruction map (dish frame, not rotated to north): green is a clear view, red is obstructed, transparent is not observed yet.
+
 Restart the exporter after a dish firmware update. Reflection runs once the dish answers, so a new schema is picked up on the next start after an update.
 
 ## Metrics
@@ -63,6 +67,21 @@ Obstruction, alerts, outages:
 - `starlink_dish_alert{alert="..."}` for every alert flag in the dish schema, plus the original `starlink_dish_alert_*` gauges for the first six alerts
 - `starlink_dish_ready{subsystem="..."}`
 - `starlink_dish_history_outages` and `starlink_dish_outage_seconds{cause="..."}`
+
+History window, events, outage records:
+
+- The dish history arrays are ring buffers indexed by `current`; the exporter unwraps them, so `starlink_dish_power_watts` and the drop-ratio fallback read the newest sample.
+- `starlink_dish_pop_ping_latency_window_seconds{stat="min|max|mean|stddev"}`, `starlink_dish_pop_ping_drop_ratio_window_max`, `starlink_dish_downlink_throughput_window_max_bps`, `starlink_dish_uplink_throughput_window_max_bps`, `starlink_dish_power_window_max_watts`
+- `starlink_dish_events{reason,severity}`, `starlink_dish_event_last_start_timestamp_seconds`, `starlink_dish_event_last_duration_seconds` from the dish event log
+- `starlink_dish_outages{cause}`, `starlink_dish_outage_switches{cause}`, `starlink_dish_outage_last_start_timestamp_seconds{cause}` (converted from GPS time with a fixed 18 s leap-second offset), `starlink_dish_outage_last_duration_seconds{cause}`
+
+Settings, boot, diagnostics, obstruction map:
+
+- `starlink_dish_config_value{setting}` and `starlink_dish_config_mode{setting,value}`. Unset proto3 fields are published at their zero value.
+- `starlink_dish_initialization_duration_seconds{stage}`
+- `starlink_dish_mobility_class{class}`, `starlink_dish_pnt_filter_state{state}`, `starlink_dish_connected_routers`, `starlink_dish_has_signed_cals`, `starlink_dish_obstruction_map_valid`
+- `starlink_dish_hardware_self_test{result}` from `get_diagnostics`
+- `starlink_dish_obstruction_map_cells{state="observed|clear|obstructed"}` (clear is snr >= 0.9), `starlink_dish_obstruction_map_obstructed_ratio`, `starlink_dish_obstruction_map_min_elevation_deg` from `dish_get_obstruction_map`
 
 `starlink_dish_first_nonempty_slot_seconds` is the raw proto value. On current firmware that number is a unix timestamp, not a duration.
 

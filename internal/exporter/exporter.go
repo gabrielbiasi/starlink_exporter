@@ -31,6 +31,10 @@ const (
 
 	// offlineState is published when the dish does not answer.
 	offlineState = "OFF"
+
+	// DefaultHistoryWindow is how many of the newest one-second history samples
+	// the window metrics summarise. It matches a 15s scrape interval.
+	DefaultHistoryWindow = 15
 )
 
 // Exporter collects Starlink stats from the dish and exports them as Prometheus metrics.
@@ -41,6 +45,10 @@ type Exporter struct {
 	DishID   string
 	Hardware string
 	Software string
+
+	// HistoryWindow is the number of newest one-second history samples summarised
+	// by the *_window_* metrics. Set it to the Prometheus scrape interval in seconds.
+	HistoryWindow int
 
 	stub   grpcdynamic.Stub
 	method *desc.MethodDescriptor
@@ -70,8 +78,9 @@ func New(address string) (*Exporter, error) {
 	}
 
 	e := &Exporter{
-		Conn: conn,
-		stub: grpcdynamic.NewStub(conn),
+		Conn:          conn,
+		HistoryWindow: DefaultHistoryWindow,
+		stub:          grpcdynamic.NewStub(conn),
 		alerts: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Subsystem: "dish",
@@ -234,6 +243,11 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 	} {
 		ch <- desc
 	}
+	for _, descs := range [][]*prometheus.Desc{statusExtraDescs, historyExtraDescs, obstructionMapDescs} {
+		for _, desc := range descs {
+			ch <- desc
+		}
+	}
 	e.alerts.Describe(ch)
 	e.ready.Describe(ch)
 	e.outageSeconds.Describe(ch)
@@ -270,12 +284,27 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	e.emitStatus(ch, status)
+	emitStatusExtra(ch, status)
 	if histErr == nil {
 		e.emitHistory(ch, history, status)
+		emitHistoryExtra(ch, history, e.HistoryWindow)
 		emit(ch, dishHistoryUp, 1)
 	} else {
 		e.emitDropRatio(ch, status, nil)
 		emit(ch, dishHistoryUp, 0)
+	}
+
+	// Optional calls: older or newer firmware may not answer them, and that must
+	// not fail the scrape.
+	if diag, err := e.call(ctx, "get_diagnostics"); err != nil {
+		log.Debugf("get_diagnostics failed: %s", err)
+	} else {
+		emitDiagnostics(ch, diag)
+	}
+	if obstructionMap, err := e.call(ctx, "dish_get_obstruction_map"); err != nil {
+		log.Debugf("dish_get_obstruction_map failed: %s", err)
+	} else {
+		emitObstructionMap(ch, obstructionMap)
 	}
 
 	emit(ch, dishUp, 1)
@@ -373,7 +402,7 @@ func (e *Exporter) emitStatus(ch chan<- prometheus.Metric, status *dynamic.Messa
 }
 
 func (e *Exporter) emitHistory(ch chan<- prometheus.Metric, history, status *dynamic.Message) {
-	drops, err := floatList(history, "pop_ping_drop_rate")
+	drops, err := historySeries(history, "pop_ping_drop_rate")
 	if err != nil {
 		log.Warnf("history pop_ping_drop_rate: %s", err)
 	}
@@ -382,7 +411,7 @@ func (e *Exporter) emitHistory(ch chan<- prometheus.Metric, history, status *dyn
 		emit(ch, dishPopPingDropRatio15m, avg)
 	}
 
-	power, err := floatList(history, "power_in")
+	power, err := historySeries(history, "power_in")
 	if err != nil {
 		log.Warnf("history power_in: %s", err)
 	} else if watts, ok := last(power); ok {
